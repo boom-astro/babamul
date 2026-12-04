@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import base64
+import gzip
+import json
 import logging
 import os
 import platform
+import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, cast, get_args
+from typing import Any, Literal, TypeVar, cast, get_args, overload
 
 import httpx
 from astropy.coordinates import SkyCoord
@@ -162,6 +166,57 @@ def _request(
     return cast(dict[str, Any], response.json())
 
 
+CONE_SEARCH_TIMEOUT = 300.0
+CONE_SEARCH_RETRIES = 3
+
+T = TypeVar("T")
+
+
+def _post_with_retry(endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
+    for attempt in range(CONE_SEARCH_RETRIES + 1):
+        try:
+            return _request(
+                "POST", endpoint, json=body, timeout=CONE_SEARCH_TIMEOUT
+            )
+        except APIError as e:
+            transient = (
+                e.status_code is None
+                or e.status_code == 429
+                or e.status_code >= 500
+            )
+            if not transient or attempt == CONE_SEARCH_RETRIES:
+                raise
+            delay = 2**attempt
+            logger.warning(
+                f"Cone search batch failed ({e}), retrying in {delay} s"
+            )
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
+def _run_batches(
+    func: Callable[[int], T], count: int, n_threads: int
+) -> list[T]:
+    with ThreadPoolExecutor(max_workers=n_threads) as executor:
+        futures = [executor.submit(func, i) for i in range(count)]
+        try:
+            return [future.result() for future in futures]
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+
+
+def _split_batches(
+    coords: dict[str, tuple[float, float]], batch_size: int
+) -> list[dict[str, tuple[float, float]]]:
+    names = list(coords)
+    return [
+        {name: coords[name] for name in names[i : i + batch_size]}
+        for i in range(0, len(names), batch_size)
+    ]
+
+
 def get_alerts(
     survey: Survey,
     *,
@@ -261,6 +316,7 @@ def get_alerts(
     return alerts
 
 
+@overload
 def cone_search_alerts(
     survey: Survey,
     coordinates: SkyCoord
@@ -282,7 +338,59 @@ def cone_search_alerts(
     is_stationary: bool | None = None,
     n_threads: int = 4,
     batch_size: int = 500,
-) -> dict[str, list[ZtfAlert | LsstAlert]]:
+    output_dir: None = None,
+) -> dict[str, list[ZtfAlert | LsstAlert]]: ...
+
+
+@overload
+def cone_search_alerts(
+    survey: Survey,
+    coordinates: SkyCoord
+    | list[tuple[str, float, float]]
+    | list[dict[str, Any]]
+    | dict[str, tuple[float, float]]
+    | Table,
+    radius_arcsec: float,
+    *,
+    start_jd: float | None = None,
+    end_jd: float | None = None,
+    min_magpsf: float | None = None,
+    max_magpsf: float | None = None,
+    min_drb: float | None = None,
+    max_drb: float | None = None,
+    is_rock: bool | None = None,
+    is_star: bool | None = None,
+    is_near_brightstar: bool | None = None,
+    is_stationary: bool | None = None,
+    n_threads: int = 4,
+    batch_size: int = 500,
+    output_dir: str | Path,
+) -> list[Path]: ...
+
+
+def cone_search_alerts(
+    survey: Survey,
+    coordinates: SkyCoord
+    | list[tuple[str, float, float]]
+    | list[dict[str, Any]]
+    | dict[str, tuple[float, float]]
+    | Table,
+    radius_arcsec: float,
+    *,
+    start_jd: float | None = None,
+    end_jd: float | None = None,
+    min_magpsf: float | None = None,
+    max_magpsf: float | None = None,
+    min_drb: float | None = None,
+    max_drb: float | None = None,
+    is_rock: bool | None = None,
+    is_star: bool | None = None,
+    is_near_brightstar: bool | None = None,
+    is_stationary: bool | None = None,
+    n_threads: int = 4,
+    batch_size: int = 500,
+    output_dir: str | Path | None = None,
+) -> dict[str, list[ZtfAlert | LsstAlert]] | list[Path]:
     """Query alerts from the API.
 
     Parameters
@@ -292,8 +400,6 @@ def cone_search_alerts(
     coordinates: SkyCoord | list[tuple[str, float, float]] | list[dict[str, Any]]
         Coordinates for the cone search.
     radius_arcsec : float
-        Cone search radius in arcseconds (max 600).
-    radius_arcsec : float | None
         Cone search radius in arcseconds (max 600).
     start_jd : float | None
         Start Julian Date filter.
@@ -315,11 +421,22 @@ def cone_search_alerts(
         Filter for sources near bright stars.
     is_stationary : bool | None
         Filter for likely stationary sources (not moving).
+    n_threads : int
+        Number of batches queried in parallel (1-12).
+    batch_size : int
+        Number of positions per request (1-1000).
+    output_dir : str | Path | None
+        Write each batch to ``output_dir/batch_NNNNNN.json.gz`` instead of
+        keeping the alerts in memory, for large lists of positions. Each file
+        holds the API response, a JSON object mapping position names to their
+        alerts. Batches already written are skipped, so the same call resumes
+        an interrupted search, as long as the positions and *batch_size* are
+        unchanged.
 
     Returns
     -------
-    list[ZtfAlert | LsstAlert]
-        List of alerts matching the query parameters.
+    dict[str, list[ZtfAlert | LsstAlert]] | list[Path]
+        Alerts by position name, or the batch files when *output_dir* is set.
     """
     # coordinates can be a SkyCoord (with name), a tuple of (name, ra, dec) or a dict with keys "name", "ra", "dec"
     normalized_coords: dict[str, tuple[float, float]]
@@ -402,14 +519,13 @@ def cone_search_alerts(
             "Invalid coordinates format. Must be a SkyCoord, list of (name, ra, dec) tuples, or list of dicts with keys 'name', 'ra', 'dec'."
         )
 
-    if batch_size < 1 or batch_size > 5000:
-        raise ValueError("Batch size must be between 1 and 5000.")
+    if batch_size < 1 or batch_size > 1000:
+        raise ValueError("Batch size must be between 1 and 1000.")
     if n_threads < 1 or n_threads > 12:
         raise ValueError("Number of threads must be between 1 and 12.")
     if radius_arcsec <= 0 or radius_arcsec > 600:
         raise ValueError("Radius must be between 0 and 600 arcseconds.")
 
-    # we use the /surveys/{survey}/alerts/cone-search endpoint which accepts a list of coordinates as dicts with keys "name", "ra", "dec"
     params = {
         key: value
         for key, value in {
@@ -427,41 +543,45 @@ def cone_search_alerts(
         }.items()
         if value is not None
     }
-    # params["coordinates"] = coordinates
-    params["radius_arcsec"] = radius_arcsec
 
-    results = {}
-    with ThreadPoolExecutor(max_workers=n_threads) as executor:
-        futures = []
-        batch = []
-        for i, (name, coords) in enumerate(normalized_coords.items()):
-            batch.append((name, coords))
-            if len(batch) == batch_size or i == len(normalized_coords) - 1:
-                batch_coords = dict(batch)
-                batch_params: dict[str, Any] = params.copy()
-                batch_params["coordinates"] = batch_coords
-                futures.append(
-                    executor.submit(
-                        _request,
-                        "POST",
-                        f"/surveys/{survey}/alerts/cone-search",
-                        json=batch_params,
-                    )
-                )
-                batch = []
+    endpoint = f"/surveys/{survey}/alerts/cone-search"
+    alert_model = ZtfAlert if survey == "ZTF" else LsstAlert
+    batches = _split_batches(normalized_coords, batch_size)
 
-        for future in as_completed(futures):
-            try:
-                response = future.result()
-                data = response.get("data", [])
-                alert_model = ZtfAlert if survey == "ZTF" else LsstAlert
-                for name, alerts in data.items():
-                    results[name] = [
-                        alert_model.model_validate(alert) for alert in alerts
-                    ]
-            except Exception as e:
-                logger.error(f"Error processing cone search batch: {e}")
+    if output_dir is not None:
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        paths = [
+            output_dir / f"batch_{i:06d}.json.gz" for i in range(len(batches))
+        ]
 
+        def save(index: int) -> None:
+            path = paths[index]
+            if path.exists():
+                return
+            data = _post_with_retry(
+                endpoint, {**params, "coordinates": batches[index]}
+            ).get("data", {})
+            partial = path.with_name(path.name + ".partial")
+            with gzip.open(partial, "wt") as f:
+                json.dump(data, f)
+            partial.replace(path)
+
+        _run_batches(save, len(batches), n_threads)
+        return paths
+
+    def fetch(index: int) -> dict[str, list[ZtfAlert | LsstAlert]]:
+        data = _post_with_retry(
+            endpoint, {**params, "coordinates": batches[index]}
+        ).get("data", {})
+        return {
+            name: [alert_model.model_validate(alert) for alert in alerts]
+            for name, alerts in data.items()
+        }
+
+    results: dict[str, list[ZtfAlert | LsstAlert]] = {}
+    for batch_results in _run_batches(fetch, len(batches), n_threads):
+        results.update(batch_results)
     return results
 
 
@@ -666,46 +786,29 @@ def cone_search_objects(
             "Invalid coordinates format. Must be a SkyCoord, list of (name, ra, dec) tuples, or list of dicts with keys 'name', 'ra', 'dec'."
         )
 
-    if batch_size < 1 or batch_size > 5000:
-        raise ValueError("Batch size must be between 1 and 5000.")
+    if batch_size < 1 or batch_size > 1000:
+        raise ValueError("Batch size must be between 1 and 1000.")
     if n_threads < 1 or n_threads > 12:
         raise ValueError("Number of threads must be between 1 and 12.")
     if radius_arcsec <= 0 or radius_arcsec > 600:
         raise ValueError("Radius must be between 0 and 600 arcseconds.")
 
-    results = {}
-    with ThreadPoolExecutor(max_workers=n_threads) as executor:
-        futures = []
-        batch = []
-        for i, (name, coords) in enumerate(normalized_coords.items()):
-            batch.append((name, coords))
-            if len(batch) == batch_size or i == len(normalized_coords) - 1:
-                batch_coords = dict(batch)
-                batch_params = {
-                    "radius_arcsec": radius_arcsec,
-                    "coordinates": batch_coords,
-                }
-                futures.append(
-                    executor.submit(
-                        _request,
-                        "POST",
-                        f"/surveys/{survey}/objects/cone-search",
-                        json=batch_params,
-                    )
-                )
-                batch = []
+    endpoint = f"/surveys/{survey}/objects/cone-search"
+    batches = _split_batches(normalized_coords, batch_size)
 
-        for future in as_completed(futures):
-            try:
-                response = future.result()
-                data = response.get("data", {})
-                for name, objects in data.items():
-                    results[name] = [
-                        ObjectSearchResult.model_validate(obj)
-                        for obj in objects
-                    ]
-            except Exception as e:
-                logger.error(f"Error processing cone search batch: {e}")
+    def fetch(index: int) -> dict[str, list[ObjectSearchResult]]:
+        data = _post_with_retry(
+            endpoint,
+            {"radius_arcsec": radius_arcsec, "coordinates": batches[index]},
+        ).get("data", {})
+        return {
+            name: [ObjectSearchResult.model_validate(obj) for obj in objects]
+            for name, objects in data.items()
+        }
+
+    results: dict[str, list[ObjectSearchResult]] = {}
+    for batch_results in _run_batches(fetch, len(batches), n_threads):
+        results.update(batch_results)
     return results
 
 
