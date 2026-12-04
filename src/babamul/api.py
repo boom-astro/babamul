@@ -402,8 +402,8 @@ def cone_search_alerts(
             "Invalid coordinates format. Must be a SkyCoord, list of (name, ra, dec) tuples, or list of dicts with keys 'name', 'ra', 'dec'."
         )
 
-    if batch_size < 1 or batch_size > 5000:
-        raise ValueError("Batch size must be between 1 and 5000.")
+    if batch_size < 1 or batch_size > 1000:
+        raise ValueError("Batch size must be between 1 and 1000.")
     if n_threads < 1 or n_threads > 12:
         raise ValueError("Number of threads must be between 1 and 12.")
     if radius_arcsec <= 0 or radius_arcsec > 600:
@@ -666,8 +666,8 @@ def cone_search_objects(
             "Invalid coordinates format. Must be a SkyCoord, list of (name, ra, dec) tuples, or list of dicts with keys 'name', 'ra', 'dec'."
         )
 
-    if batch_size < 1 or batch_size > 5000:
-        raise ValueError("Batch size must be between 1 and 5000.")
+    if batch_size < 1 or batch_size > 1000:
+        raise ValueError("Batch size must be between 1 and 1000.")
     if n_threads < 1 or n_threads > 12:
         raise ValueError("Number of threads must be between 1 and 12.")
     if radius_arcsec <= 0 or radius_arcsec > 600:
