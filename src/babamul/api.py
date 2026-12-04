@@ -6,10 +6,12 @@ import base64
 import logging
 import os
 import platform
+import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, cast, get_args
+from typing import Any, Literal, TypeVar, cast, get_args
 
 import httpx
 from astropy.coordinates import SkyCoord
@@ -160,6 +162,59 @@ def _request(
         )
 
     return cast(dict[str, Any], response.json())
+
+
+CONE_SEARCH_TIMEOUT = 300.0
+CONE_SEARCH_RETRIES = 3
+
+T = TypeVar("T")
+
+
+def _post_with_retry(endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
+    """POST a batch, retrying connection failures, rate limits and server errors."""
+    for attempt in range(CONE_SEARCH_RETRIES + 1):
+        try:
+            return _request(
+                "POST", endpoint, json=body, timeout=CONE_SEARCH_TIMEOUT
+            )
+        except APIError as e:
+            transient = (
+                e.status_code is None
+                or e.status_code == 429
+                or e.status_code >= 500
+            )
+            if not transient or attempt == CONE_SEARCH_RETRIES:
+                raise
+            delay = 2**attempt
+            logger.warning(
+                f"Cone search batch failed ({e}), retrying in {delay} s"
+            )
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
+def _run_batches(
+    func: Callable[[int], T], count: int, n_threads: int
+) -> list[T]:
+    """Run ``func`` on each batch index, stopping at the first failure."""
+    with ThreadPoolExecutor(max_workers=n_threads) as executor:
+        futures = [executor.submit(func, i) for i in range(count)]
+        try:
+            return [future.result() for future in futures]
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+
+
+def _split_batches(
+    coords: dict[str, tuple[float, float]], batch_size: int
+) -> list[dict[str, tuple[float, float]]]:
+    names = list(coords)
+    return [
+        {name: coords[name] for name in names[i : i + batch_size]}
+        for i in range(0, len(names), batch_size)
+    ]
 
 
 def get_alerts(
@@ -430,38 +485,22 @@ def cone_search_alerts(
     # params["coordinates"] = coordinates
     params["radius_arcsec"] = radius_arcsec
 
-    results = {}
-    with ThreadPoolExecutor(max_workers=n_threads) as executor:
-        futures = []
-        batch = []
-        for i, (name, coords) in enumerate(normalized_coords.items()):
-            batch.append((name, coords))
-            if len(batch) == batch_size or i == len(normalized_coords) - 1:
-                batch_coords = dict(batch)
-                batch_params: dict[str, Any] = params.copy()
-                batch_params["coordinates"] = batch_coords
-                futures.append(
-                    executor.submit(
-                        _request,
-                        "POST",
-                        f"/surveys/{survey}/alerts/cone-search",
-                        json=batch_params,
-                    )
-                )
-                batch = []
+    endpoint = f"/surveys/{survey}/alerts/cone-search"
+    alert_model = ZtfAlert if survey == "ZTF" else LsstAlert
+    batches = _split_batches(normalized_coords, batch_size)
 
-        for future in as_completed(futures):
-            try:
-                response = future.result()
-                data = response.get("data", [])
-                alert_model = ZtfAlert if survey == "ZTF" else LsstAlert
-                for name, alerts in data.items():
-                    results[name] = [
-                        alert_model.model_validate(alert) for alert in alerts
-                    ]
-            except Exception as e:
-                logger.error(f"Error processing cone search batch: {e}")
+    def fetch(index: int) -> dict[str, list[ZtfAlert | LsstAlert]]:
+        data = _post_with_retry(
+            endpoint, {**params, "coordinates": batches[index]}
+        ).get("data", {})
+        return {
+            name: [alert_model.model_validate(alert) for alert in alerts]
+            for name, alerts in data.items()
+        }
 
+    results: dict[str, list[ZtfAlert | LsstAlert]] = {}
+    for batch_results in _run_batches(fetch, len(batches), n_threads):
+        results.update(batch_results)
     return results
 
 
@@ -673,39 +712,22 @@ def cone_search_objects(
     if radius_arcsec <= 0 or radius_arcsec > 600:
         raise ValueError("Radius must be between 0 and 600 arcseconds.")
 
-    results = {}
-    with ThreadPoolExecutor(max_workers=n_threads) as executor:
-        futures = []
-        batch = []
-        for i, (name, coords) in enumerate(normalized_coords.items()):
-            batch.append((name, coords))
-            if len(batch) == batch_size or i == len(normalized_coords) - 1:
-                batch_coords = dict(batch)
-                batch_params = {
-                    "radius_arcsec": radius_arcsec,
-                    "coordinates": batch_coords,
-                }
-                futures.append(
-                    executor.submit(
-                        _request,
-                        "POST",
-                        f"/surveys/{survey}/objects/cone-search",
-                        json=batch_params,
-                    )
-                )
-                batch = []
+    endpoint = f"/surveys/{survey}/objects/cone-search"
+    batches = _split_batches(normalized_coords, batch_size)
 
-        for future in as_completed(futures):
-            try:
-                response = future.result()
-                data = response.get("data", {})
-                for name, objects in data.items():
-                    results[name] = [
-                        ObjectSearchResult.model_validate(obj)
-                        for obj in objects
-                    ]
-            except Exception as e:
-                logger.error(f"Error processing cone search batch: {e}")
+    def fetch(index: int) -> dict[str, list[ObjectSearchResult]]:
+        data = _post_with_retry(
+            endpoint,
+            {"radius_arcsec": radius_arcsec, "coordinates": batches[index]},
+        ).get("data", {})
+        return {
+            name: [ObjectSearchResult.model_validate(obj) for obj in objects]
+            for name, objects in data.items()
+        }
+
+    results: dict[str, list[ObjectSearchResult]] = {}
+    for batch_results in _run_batches(fetch, len(batches), n_threads):
+        results.update(batch_results)
     return results
 
 
