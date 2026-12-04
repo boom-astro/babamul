@@ -173,7 +173,6 @@ T = TypeVar("T")
 
 
 def _post_with_retry(endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
-    """POST a batch, retrying connection failures, rate limits and server errors."""
     for attempt in range(CONE_SEARCH_RETRIES + 1):
         try:
             return _request(
@@ -198,7 +197,6 @@ def _post_with_retry(endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
 def _run_batches(
     func: Callable[[int], T], count: int, n_threads: int
 ) -> list[T]:
-    """Run ``func`` on each batch index, stopping at the first failure."""
     with ThreadPoolExecutor(max_workers=n_threads) as executor:
         futures = [executor.submit(func, i) for i in range(count)]
         try:
@@ -403,8 +401,6 @@ def cone_search_alerts(
         Coordinates for the cone search.
     radius_arcsec : float
         Cone search radius in arcseconds (max 600).
-    radius_arcsec : float | None
-        Cone search radius in arcseconds (max 600).
     start_jd : float | None
         Start Julian Date filter.
     end_jd : float | None
@@ -530,7 +526,6 @@ def cone_search_alerts(
     if radius_arcsec <= 0 or radius_arcsec > 600:
         raise ValueError("Radius must be between 0 and 600 arcseconds.")
 
-    # we use the /surveys/{survey}/alerts/cone-search endpoint which accepts a list of coordinates as dicts with keys "name", "ra", "dec"
     params = {
         key: value
         for key, value in {
@@ -548,8 +543,6 @@ def cone_search_alerts(
         }.items()
         if value is not None
     }
-    # params["coordinates"] = coordinates
-    params["radius_arcsec"] = radius_arcsec
 
     endpoint = f"/surveys/{survey}/alerts/cone-search"
     alert_model = ZtfAlert if survey == "ZTF" else LsstAlert
