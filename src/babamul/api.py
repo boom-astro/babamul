@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import gzip
+import json
 import logging
 import os
 import platform
@@ -11,7 +13,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, TypeVar, cast, get_args
+from typing import Any, Literal, TypeVar, cast, get_args, overload
 
 import httpx
 from astropy.coordinates import SkyCoord
@@ -316,6 +318,7 @@ def get_alerts(
     return alerts
 
 
+@overload
 def cone_search_alerts(
     survey: Survey,
     coordinates: SkyCoord
@@ -337,7 +340,59 @@ def cone_search_alerts(
     is_stationary: bool | None = None,
     n_threads: int = 4,
     batch_size: int = 500,
-) -> dict[str, list[ZtfAlert | LsstAlert]]:
+    output_dir: None = None,
+) -> dict[str, list[ZtfAlert | LsstAlert]]: ...
+
+
+@overload
+def cone_search_alerts(
+    survey: Survey,
+    coordinates: SkyCoord
+    | list[tuple[str, float, float]]
+    | list[dict[str, Any]]
+    | dict[str, tuple[float, float]]
+    | Table,
+    radius_arcsec: float,
+    *,
+    start_jd: float | None = None,
+    end_jd: float | None = None,
+    min_magpsf: float | None = None,
+    max_magpsf: float | None = None,
+    min_drb: float | None = None,
+    max_drb: float | None = None,
+    is_rock: bool | None = None,
+    is_star: bool | None = None,
+    is_near_brightstar: bool | None = None,
+    is_stationary: bool | None = None,
+    n_threads: int = 4,
+    batch_size: int = 500,
+    output_dir: str | Path,
+) -> list[Path]: ...
+
+
+def cone_search_alerts(
+    survey: Survey,
+    coordinates: SkyCoord
+    | list[tuple[str, float, float]]
+    | list[dict[str, Any]]
+    | dict[str, tuple[float, float]]
+    | Table,
+    radius_arcsec: float,
+    *,
+    start_jd: float | None = None,
+    end_jd: float | None = None,
+    min_magpsf: float | None = None,
+    max_magpsf: float | None = None,
+    min_drb: float | None = None,
+    max_drb: float | None = None,
+    is_rock: bool | None = None,
+    is_star: bool | None = None,
+    is_near_brightstar: bool | None = None,
+    is_stationary: bool | None = None,
+    n_threads: int = 4,
+    batch_size: int = 500,
+    output_dir: str | Path | None = None,
+) -> dict[str, list[ZtfAlert | LsstAlert]] | list[Path]:
     """Query alerts from the API.
 
     Parameters
@@ -370,11 +425,22 @@ def cone_search_alerts(
         Filter for sources near bright stars.
     is_stationary : bool | None
         Filter for likely stationary sources (not moving).
+    n_threads : int
+        Number of batches queried in parallel (1-12).
+    batch_size : int
+        Number of positions per request (1-1000).
+    output_dir : str | Path | None
+        Write each batch to ``output_dir/batch_NNNNNN.json.gz`` instead of
+        keeping the alerts in memory, for large lists of positions. Each file
+        holds the API response, a JSON object mapping position names to their
+        alerts. Batches already written are skipped, so the same call resumes
+        an interrupted search, as long as the positions and *batch_size* are
+        unchanged.
 
     Returns
     -------
-    list[ZtfAlert | LsstAlert]
-        List of alerts matching the query parameters.
+    dict[str, list[ZtfAlert | LsstAlert]] | list[Path]
+        Alerts by position name, or the batch files when *output_dir* is set.
     """
     # coordinates can be a SkyCoord (with name), a tuple of (name, ra, dec) or a dict with keys "name", "ra", "dec"
     normalized_coords: dict[str, tuple[float, float]]
@@ -488,6 +554,28 @@ def cone_search_alerts(
     endpoint = f"/surveys/{survey}/alerts/cone-search"
     alert_model = ZtfAlert if survey == "ZTF" else LsstAlert
     batches = _split_batches(normalized_coords, batch_size)
+
+    if output_dir is not None:
+        output_dir = Path(output_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        paths = [
+            output_dir / f"batch_{i:06d}.json.gz" for i in range(len(batches))
+        ]
+
+        def save(index: int) -> None:
+            path = paths[index]
+            if path.exists():
+                return
+            data = _post_with_retry(
+                endpoint, {**params, "coordinates": batches[index]}
+            ).get("data", {})
+            partial = path.with_name(path.name + ".partial")
+            with gzip.open(partial, "wt") as f:
+                json.dump(data, f)
+            partial.replace(path)
+
+        _run_batches(save, len(batches), n_threads)
+        return paths
 
     def fetch(index: int) -> dict[str, list[ZtfAlert | LsstAlert]]:
         data = _post_with_retry(
