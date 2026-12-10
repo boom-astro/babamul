@@ -52,7 +52,7 @@ jupyter = [
 
 [project.urls]
 Homepage = "https://github.com/boom-astro/babamul"
-Documentation = "https://boom-astro.github.io/babamul"
+Documentation = "https://github.com/boom-astro/babamul#readme"
 Repository = "https://github.com/boom-astro/babamul"
 
 [tool.hatch.build.targets.wheel]
