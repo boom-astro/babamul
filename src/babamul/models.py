@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 from .cutouts import plot_cutouts
 from .lightcurves import plot_lightcurve
 from .raw_models import (
+    DecamCandidate,
+    EnrichedDecamAlert,
     EnrichedLsstAlert,
     EnrichedRomanAlert,
     EnrichedZtfAlert,
@@ -35,6 +37,9 @@ __all__ = [
     "Alert",
     "AlertCutouts",
     "CrossMatches",
+    "DecamAlert",
+    "DecamCandidate",
+    "EnrichedDecamAlert",
     "EnrichedLsstAlert",
     "EnrichedRomanAlert",
     "EnrichedZtfAlert",
@@ -55,7 +60,7 @@ __all__ = [
     "add_cross_matches",
 ]
 
-Survey = Literal["ZTF", "LSST", "ROMAN"]
+Survey = Literal["ZTF", "LSST", "ROMAN", "DECAM"]
 
 # --- API response models ---
 
@@ -751,7 +756,7 @@ ZtfCandidate.datetime = property(  # type: ignore[attr-defined]
 
 
 class _AlertMethods:
-    """Methods shared by the LSST and Roman alerts."""
+    """Methods shared by the LSST, Roman and DECam alerts."""
 
     if TYPE_CHECKING:
         candid: int
@@ -1038,12 +1043,30 @@ class RomanAlert(_AlertMethods, EnrichedRomanAlert):
         return self.candidate.reliability
 
 
-Alert = ZtfAlert | LsstAlert | RomanAlert
+class DecamAlert(_AlertMethods, EnrichedDecamAlert):
+    """Pydantic model for a Babamul DECam alert, for accounts with DECam access."""
+
+    topic: str | None = None
+    cross_matches: CrossMatches | None = None
+    host_searched_prob_vol: float | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def survey(self) -> Survey:
+        return "DECAM"
+
+    @property
+    def drb(self) -> float | None:
+        """Return the reliability score of the candidate, if available."""
+        return self.candidate.reliability
+
+
+Alert = ZtfAlert | LsstAlert | RomanAlert | DecamAlert
 
 
 # Add datetime property to the candidates for convenience
 # Note: Mypy doesn't support dynamic property assignment, so we ignore this
-for _candidate in (LsstCandidate, RomanCandidate):
+for _candidate in (LsstCandidate, RomanCandidate, DecamCandidate):
     _candidate.datetime = property(  # type: ignore[union-attr]
         lambda self: Time(self.jd, format="jd").to_datetime(
             timezone=timezone.utc

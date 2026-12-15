@@ -21,11 +21,17 @@ from astropy.table import Table
 
 from . import __version__
 from .config import get_base_url
-from .exceptions import APIAuthenticationError, APIError, APINotFoundError
+from .exceptions import (
+    APIAuthenticationError,
+    APIError,
+    APINotFoundError,
+    APIPermissionError,
+)
 from .models import (
     Alert,
     AlertCutouts,
     CrossMatches,
+    DecamAlert,
     LsstAlert,
     ObjectSearchResult,
     ObjPhotometry,
@@ -47,6 +53,7 @@ ALERT_MODELS: dict[str, type[Alert]] = {
     "ZTF": ZtfAlert,
     "LSST": LsstAlert,
     "ROMAN": RomanAlert,
+    "DECAM": DecamAlert,
 }
 
 
@@ -126,6 +133,8 @@ def _request(
     ------
     APIAuthenticationError
         If authentication is required but no token is set, or auth fails.
+    APIPermissionError
+        If the account lacks access to the data, e.g. DECam.
     APINotFoundError
         If the requested resource is not found.
     APIError
@@ -166,6 +175,10 @@ def _request(
             message = error_data.get("message", response.text)
         except Exception:
             message = response.text
+        if response.status_code == 403:
+            raise APIPermissionError(
+                f"Permission denied: {message}", status_code=403
+            )
         raise APIError(
             f"API error ({response.status_code}): {message}",
             status_code=response.status_code,
@@ -259,7 +272,8 @@ def get_alerts(
     Parameters
     ----------
     survey : Survey
-        The survey to query ("ZTF", "LSST" or "ROMAN").
+        The survey to query: "ZTF", "LSST", "ROMAN", or "DECAM" for
+        accounts with DECam access.
     object_id : str | None
         Filter by object ID.
     ra : float | None
@@ -273,9 +287,9 @@ def get_alerts(
     end_jd : float | None
         End Julian Date filter.
     min_magpsf : float | None
-        Minimum PSF magnitude filter.
+        Minimum PSF magnitude filter (aperture magnitude for DECam).
     max_magpsf : float | None
-        Maximum PSF magnitude filter.
+        Maximum PSF magnitude filter (aperture magnitude for DECam).
     min_drb : float | None
         Minimum DRB (reliability) score filter.
     max_drb : float | None
@@ -414,7 +428,8 @@ def cone_search_alerts(
     Parameters
     ----------
     survey : Survey
-        The survey to query ("ZTF", "LSST" or "ROMAN").
+        The survey to query: "ZTF", "LSST", "ROMAN", or "DECAM" for
+        accounts with DECam access.
     coordinates: SkyCoord | list[tuple[str, float, float]] | list[dict[str, Any]]
         Coordinates for the cone search.
     radius_arcsec : float
@@ -424,9 +439,9 @@ def cone_search_alerts(
     end_jd : float | None
         End Julian Date filter.
     min_magpsf : float | None
-        Minimum PSF magnitude filter.
+        Minimum PSF magnitude filter (aperture magnitude for DECam).
     max_magpsf : float | None
-        Maximum PSF magnitude filter.
+        Maximum PSF magnitude filter (aperture magnitude for DECam).
     min_drb : float | None
         Minimum DRB (reliability) score filter.
     max_drb : float | None
@@ -626,7 +641,8 @@ def skymap_search_alerts(
     Parameters
     ----------
     survey : Survey
-        The survey to query ("ZTF", "LSST" or "ROMAN").
+        The survey to query: "ZTF", "LSST", "ROMAN", or "DECAM" for
+        accounts with DECam access.
     start_jd : float
         Start Julian Date.
     end_jd : float
@@ -641,7 +657,7 @@ def skymap_search_alerts(
     credible_level : float | None
         Credible level of the *skymap* region (server default 0.9).
     min_magpsf, max_magpsf : float | None
-        PSF magnitude range.
+        PSF magnitude range (aperture magnitude for DECam).
     min_drb, max_drb : float | None
         DRB (reliability) score range.
     is_rock, is_star, is_near_brightstar, is_stationary : bool | None
@@ -713,7 +729,8 @@ def cone_search_objects(
     Parameters
     ----------
     survey : Survey
-        The survey to query ("ZTF", "LSST" or "ROMAN").
+        The survey to query: "ZTF", "LSST", "ROMAN", or "DECAM" for
+        accounts with DECam access.
     coordinates: SkyCoord | list[tuple[str, float, float]] | list[dict[str, Any]]
         Coordinates for the cone search.
     radius_arcsec : float
@@ -836,7 +853,8 @@ def get_cutouts(survey: Survey, candid: int) -> AlertCutouts:
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF", "LSST" or "ROMAN").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     candid : int
         Candidate ID of the alert.
 
@@ -876,7 +894,8 @@ def get_cutouts_bulk(
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF", "LSST" or "ROMAN").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     candids : list[int]
         Candidate IDs of the alerts.
     n_threads : int
@@ -909,6 +928,8 @@ def get_cutouts_bulk(
                 data = future.result().get("data", {})
                 for cutouts in data.get("cutouts", []):
                     results[cutouts["candid"]] = _decode_cutouts(cutouts)
+            except APIPermissionError:
+                raise
             except Exception as e:
                 logger.error(f"Error fetching cutouts batch: {e}")
     return results
@@ -925,7 +946,8 @@ def get_object(survey: Survey, object_id: str) -> Alert:
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF", "LSST" or "ROMAN").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     object_id : str
         Object ID.
 
@@ -950,7 +972,8 @@ def get_photometry(survey: Survey, object_id: str) -> ObjPhotometry:
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF", "LSST" or "ROMAN").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     object_id : str
         Object ID.
 
@@ -978,7 +1001,8 @@ def get_cross_matches(survey: Survey, object_id: str) -> CrossMatches:
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF", "LSST" or "ROMAN").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     object_id : str
         Object ID.
 
@@ -1006,7 +1030,8 @@ def get_cross_matches_bulk(
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF", "LSST" or "ROMAN").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     object_ids : list[str]
         List of object IDs.
 
@@ -1037,6 +1062,8 @@ def get_cross_matches_bulk(
                 data = response.get("data", {})
                 for obj_id, cm in data.items():
                     results[obj_id] = CrossMatches.model_validate(cm)
+            except APIPermissionError:
+                raise
             except Exception as e:
                 logger.error(f"Error fetching cross-matches batch: {e}")
     return results

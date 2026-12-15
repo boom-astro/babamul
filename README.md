@@ -3,7 +3,8 @@
 [![PyPI](https://img.shields.io/pypi/v/babamul)](https://pypi.org/project/babamul/)
 
 Python client for consuming ZTF, LSST and Roman astronomical transient alerts
-from Babamul Kafka streams.
+from Babamul Kafka streams. The API also serves DECam data to accounts with
+DECam access.
 
 ## Installation
 
@@ -228,8 +229,9 @@ with AlertConsumer(topics=["babamul.*.*.hosted"], ...) as consumer:
 
 ## API
 
-The same surveys can be queried through the API, with `"ZTF"`, `"LSST"` or
-`"ROMAN"`.
+The same surveys can be queried through the API, with `"ZTF"`, `"LSST"`,
+`"ROMAN"`, or `"DECAM"` for accounts with DECam access. Without it, DECam
+queries raise `APIPermissionError`.
 
 ```python
 from babamul import api

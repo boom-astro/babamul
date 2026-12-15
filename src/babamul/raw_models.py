@@ -1,4 +1,4 @@
-"""Pydantic raw models for ZTF, LSST and Roman alerts."""
+"""Pydantic raw models for ZTF, LSST, Roman and DECam alerts."""
 
 from datetime import timezone
 from enum import Enum
@@ -28,6 +28,7 @@ class Band(str, Enum):
 
 LSST_ZP = 8.9
 ROMAN_ZP = 8.9
+DECAM_ZP = 8.9
 ZTF_ZP = 23.9
 
 
@@ -395,6 +396,18 @@ class ForcedPhotometry(BaseModel):
     band: Band
 
 
+class DecamPhotometry(BaseModel):
+    jd: float
+    forcediffimflux: float
+    forcediffimfluxunc: float
+    magap: float | None = None
+    sigmagap: float | None = None
+    diffmaglim: float | None = None
+    band: Band
+    ra: float | None = None
+    dec: float | None = None
+
+
 # let's rewrite ZtfPhotoetry, that gets automatically deserialized from AlertPhotometry, or NonDetectionPhotometry, or ForcedPhotometry
 # on deserialize, we compute the magpsf, sigmapsf, diffmaglim, and snr, using the flux2mag and fluxerr2diffmaglim functions, and the appropriate zero point for ZTF or LSST
 class Photometry(BaseModel):
@@ -493,6 +506,32 @@ class Photometry(BaseModel):
             zp=survey_zp,
             ra=None,
             dec=None,
+            snr=snr,
+        )
+
+    @classmethod
+    def from_decam_photometry(
+        cls, photometry: dict[str, Any], forced: bool
+    ) -> "Photometry":
+        validated_photometry = DecamPhotometry.model_validate(photometry)
+        psfFlux = validated_photometry.forcediffimflux * 1e3
+        psfFluxErr = validated_photometry.forcediffimfluxunc * 1e3
+        snr = abs(psfFlux) / psfFluxErr if psfFluxErr > 0 else 0
+        detected = validated_photometry.magap is not None and (
+            not forced or snr >= 3
+        )
+        return cls(
+            jd=validated_photometry.jd,
+            magpsf=validated_photometry.magap if detected else None,
+            sigmapsf=validated_photometry.sigmagap if detected else None,
+            isdiffpos=psfFlux > 0 if detected else None,
+            diffmaglim=validated_photometry.diffmaglim,
+            psfFlux=psfFlux,
+            psfFluxErr=psfFluxErr,
+            band=validated_photometry.band,
+            zp=DECAM_ZP,
+            ra=validated_photometry.ra,
+            dec=validated_photometry.dec,
             snr=snr,
         )
 
@@ -1299,6 +1338,94 @@ class EnrichedRomanAlert(BaseModel):
         if isinstance(v, list):
             return [
                 Photometry.from_forced_photometry(item, ROMAN_ZP)
+                if isinstance(item, dict)
+                else item
+                for item in v
+            ]
+        return v
+
+
+class DecamCandidate(BaseModel):
+    """DECam alert candidate data."""
+
+    mjd: float = Field(description="Observation Modified Julian Date [days].")
+    jd: float = Field(description="Observation Julian date [days].")
+    ra: float = Field(description="Right Ascension of candidate [deg].")
+    dec: float = Field(description="Declination of candidate [deg].")
+    band: Band = Field(description="Filter band identifier.")
+    forcediffimflux: float = Field(
+        description="Flux on the difference image [uJy]."
+    )
+    forcediffimfluxunc: float = Field(
+        description="1-sigma uncertainty in forcediffimflux [uJy]."
+    )
+    magap: float | None = Field(
+        None, description="Magnitude on the difference image [mag]."
+    )
+    sigmagap: float | None = Field(
+        None, description="1-sigma uncertainty in magap [mag]."
+    )
+    diffmaglim: float | None = Field(
+        None, description="Limiting magnitude of the difference image [mag]."
+    )
+    reliability: float | None = Field(
+        None, description="Real-bogus score from the CNN classifier."
+    )
+    snr: float | None = Field(
+        None, description="Signal-to-noise ratio of the difference flux."
+    )
+
+
+class DecamAlertProperties(BaseModel):
+    rock: bool = False
+    stationary: bool
+    hosted: bool | None = None
+    photstats: PerBandProperties
+    multisurvey_photstats: PerBandProperties | None = None
+
+
+class EnrichedDecamAlert(BaseModel):
+    candid: int = Field(..., validation_alias=AliasChoices("candid", "_id"))
+    objectId: str = Field(
+        ..., validation_alias=AliasChoices("objectId", "object_id")
+    )
+    candidate: DecamCandidate
+    prv_candidates: list[Photometry] | None = None
+    fp_hists: list[Photometry] | None = None
+    properties: DecamAlertProperties | None = None
+    cutoutScience: bytes | None = Field(
+        None, validation_alias=AliasChoices("cutoutScience", "cutout_science")
+    )
+    cutoutTemplate: bytes | None = Field(
+        None,
+        validation_alias=AliasChoices("cutoutTemplate", "cutout_template"),
+    )
+    cutoutDifference: bytes | None = Field(
+        None,
+        validation_alias=AliasChoices("cutoutDifference", "cutout_difference"),
+    )
+    survey_matches: SurveyMatches | None = None
+
+    @field_validator("prv_candidates", mode="before")
+    @classmethod
+    def transform_photometry(cls, v: Any) -> Any:
+        """Transform DECam detections to Photometry instances."""
+        if isinstance(v, list):
+            return [
+                Photometry.from_decam_photometry(item, forced=False)
+                if isinstance(item, dict)
+                else item
+                for item in v
+            ]
+        return v
+
+    @field_validator("fp_hists", mode="before")
+    @classmethod
+    def transform_forced_photometry(cls, v: Any) -> Any:
+        """Transform DECam forced photometry to Photometry instances."""
+        if isinstance(v, list):
+            return [
+                Photometry.from_decam_photometry(item, forced=True)
                 if isinstance(item, dict)
                 else item
                 for item in v
