@@ -19,7 +19,7 @@ class Band(str, Enum):
 
 
 LSST_ZP = 8.9
-ZTF_ZP = 23.9
+ZTF_ZP = 8.9
 
 
 def flux2mag(flux: float, flux_err: float, zp: float) -> tuple[float, float]:
