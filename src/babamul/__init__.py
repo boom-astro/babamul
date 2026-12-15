@@ -1,5 +1,5 @@
-"""Babamul: A Python client for consuming ZTF/LSST alerts from Babamul Kafka
-streams and interacting with the Babamul API.
+"""Babamul: A Python client for consuming ZTF, LSST and Roman alerts from
+Babamul Kafka streams and interacting with the Babamul API.
 """
 
 from importlib.metadata import version
@@ -23,6 +23,7 @@ from .exceptions import (
     APIAuthenticationError,
     APIError,
     APINotFoundError,
+    APIPermissionError,
     AuthenticationError,
     BabamulConnectionError,
     BabamulError,
@@ -30,8 +31,13 @@ from .exceptions import (
     DeserializationError,
 )
 from .models import (
+    Alert,
+    DecamAlert,
+    DecamCandidate,
     LsstAlert,
     LsstCandidate,
+    RomanAlert,
+    RomanCandidate,
     ZtfAlert,
     ZtfCandidate,
     add_cross_matches,
@@ -51,13 +57,19 @@ __all__ = [
     "APIAuthenticationError",
     "APIError",
     "APINotFoundError",
+    "APIPermissionError",
     "AuthenticationError",
     "BabamulConnectionError",
     "BabamulError",
     "ConfigurationError",
     "DeserializationError",
+    "Alert",
+    "DecamAlert",
+    "DecamCandidate",
     "LsstAlert",
     "LsstCandidate",
+    "RomanAlert",
+    "RomanCandidate",
     "ZtfAlert",
     "ZtfCandidate",
     "add_cross_matches",

@@ -15,6 +15,14 @@ band_colors = {
     "z": "purple",
     "y": "brown",
     "u": "blue",
+    "F062": "teal",
+    "F087": "olive",
+    "F106": "goldenrod",
+    "F129": "chocolate",
+    "F146": "black",
+    "F158": "firebrick",
+    "F184": "darkred",
+    "F213": "maroon",
 }
 
 surveys = ["ztf", "lsst"]

@@ -21,13 +21,22 @@ from astropy.table import Table
 
 from . import __version__
 from .config import get_base_url
-from .exceptions import APIAuthenticationError, APIError, APINotFoundError
+from .exceptions import (
+    APIAuthenticationError,
+    APIError,
+    APINotFoundError,
+    APIPermissionError,
+)
 from .models import (
+    Alert,
     AlertCutouts,
     CrossMatches,
+    DecamAlert,
     LsstAlert,
     ObjectSearchResult,
     ObjPhotometry,
+    RomanAlert,
+    Survey,
     Track,
     UserProfile,
     VillarFit,
@@ -36,10 +45,16 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
-Survey = Literal["ZTF", "LSST"]
 WhichAlert = Literal["first", "last", "brightest", "faintest"]
 
 ALERTS_PAGE_SIZE = 10000
+
+ALERT_MODELS: dict[str, type[Alert]] = {
+    "ZTF": ZtfAlert,
+    "LSST": LsstAlert,
+    "ROMAN": RomanAlert,
+    "DECAM": DecamAlert,
+}
 
 
 @lru_cache(maxsize=1)
@@ -118,6 +133,8 @@ def _request(
     ------
     APIAuthenticationError
         If authentication is required but no token is set, or auth fails.
+    APIPermissionError
+        If the account lacks access to the data, e.g. DECam.
     APINotFoundError
         If the requested resource is not found.
     APIError
@@ -158,6 +175,10 @@ def _request(
             message = error_data.get("message", response.text)
         except Exception:
             message = response.text
+        if response.status_code == 403:
+            raise APIPermissionError(
+                f"Permission denied: {message}", status_code=403
+            )
         raise APIError(
             f"API error ({response.status_code}): {message}",
             status_code=response.status_code,
@@ -192,6 +213,16 @@ def _post_with_retry(endpoint: str, body: dict[str, Any]) -> dict[str, Any]:
             )
             time.sleep(delay)
     raise AssertionError("unreachable")
+
+
+def _alert_model(survey: Survey) -> type[Alert]:
+    model = ALERT_MODELS.get(survey.upper())
+    if model is None:
+        valid_surveys = ", ".join(get_args(Survey))
+        raise ValueError(
+            f"Survey {survey} is not supported, must be one of: {valid_surveys}"
+        )
+    return model
 
 
 def _run_batches(
@@ -235,13 +266,14 @@ def get_alerts(
     is_near_brightstar: bool | None = None,
     is_stationary: bool | None = None,
     limit: int = 100_000,
-) -> list[ZtfAlert | LsstAlert]:
+) -> list[Alert]:
     """Query alerts from the API.
 
     Parameters
     ----------
     survey : Survey
-        The survey to query ("ZTF" or "LSST").
+        The survey to query: "ZTF", "LSST", "ROMAN", or "DECAM" for
+        accounts with DECam access.
     object_id : str | None
         Filter by object ID.
     ra : float | None
@@ -255,9 +287,9 @@ def get_alerts(
     end_jd : float | None
         End Julian Date filter.
     min_magpsf : float | None
-        Minimum PSF magnitude filter.
+        Minimum PSF magnitude filter (aperture magnitude for DECam).
     max_magpsf : float | None
-        Maximum PSF magnitude filter.
+        Maximum PSF magnitude filter (aperture magnitude for DECam).
     min_drb : float | None
         Minimum DRB (reliability) score filter.
     max_drb : float | None
@@ -275,7 +307,7 @@ def get_alerts(
 
     Returns
     -------
-    list[ZtfAlert | LsstAlert]
+    list[Alert]
         List of alerts matching the query parameters.
     """
 
@@ -300,8 +332,8 @@ def get_alerts(
         if value is not None
     }
 
-    alert_model = ZtfAlert if survey == "ZTF" else LsstAlert
-    alerts: list[ZtfAlert | LsstAlert] = []
+    alert_model = _alert_model(survey)
+    alerts: list[Alert] = []
     while len(alerts) < limit:
         page_size = min(ALERTS_PAGE_SIZE, limit - len(alerts))
         response = _request(
@@ -339,7 +371,7 @@ def cone_search_alerts(
     n_threads: int = 4,
     batch_size: int = 500,
     output_dir: None = None,
-) -> dict[str, list[ZtfAlert | LsstAlert]]: ...
+) -> dict[str, list[Alert]]: ...
 
 
 @overload
@@ -390,13 +422,14 @@ def cone_search_alerts(
     n_threads: int = 4,
     batch_size: int = 500,
     output_dir: str | Path | None = None,
-) -> dict[str, list[ZtfAlert | LsstAlert]] | list[Path]:
+) -> dict[str, list[Alert]] | list[Path]:
     """Query alerts from the API.
 
     Parameters
     ----------
     survey : Survey
-        The survey to query ("ZTF" or "LSST").
+        The survey to query: "ZTF", "LSST", "ROMAN", or "DECAM" for
+        accounts with DECam access.
     coordinates: SkyCoord | list[tuple[str, float, float]] | list[dict[str, Any]]
         Coordinates for the cone search.
     radius_arcsec : float
@@ -406,9 +439,9 @@ def cone_search_alerts(
     end_jd : float | None
         End Julian Date filter.
     min_magpsf : float | None
-        Minimum PSF magnitude filter.
+        Minimum PSF magnitude filter (aperture magnitude for DECam).
     max_magpsf : float | None
-        Maximum PSF magnitude filter.
+        Maximum PSF magnitude filter (aperture magnitude for DECam).
     min_drb : float | None
         Minimum DRB (reliability) score filter.
     max_drb : float | None
@@ -435,7 +468,7 @@ def cone_search_alerts(
 
     Returns
     -------
-    dict[str, list[ZtfAlert | LsstAlert]] | list[Path]
+    dict[str, list[Alert]] | list[Path]
         Alerts by position name, or the batch files when *output_dir* is set.
     """
     # coordinates can be a SkyCoord (with name), a tuple of (name, ra, dec) or a dict with keys "name", "ra", "dec"
@@ -545,7 +578,7 @@ def cone_search_alerts(
     }
 
     endpoint = f"/surveys/{survey}/alerts/cone-search"
-    alert_model = ZtfAlert if survey == "ZTF" else LsstAlert
+    alert_model = _alert_model(survey)
     batches = _split_batches(normalized_coords, batch_size)
 
     if output_dir is not None:
@@ -570,7 +603,7 @@ def cone_search_alerts(
         _run_batches(save, len(batches), n_threads)
         return paths
 
-    def fetch(index: int) -> dict[str, list[ZtfAlert | LsstAlert]]:
+    def fetch(index: int) -> dict[str, list[Alert]]:
         data = _post_with_retry(
             endpoint, {**params, "coordinates": batches[index]}
         ).get("data", {})
@@ -579,7 +612,7 @@ def cone_search_alerts(
             for name, alerts in data.items()
         }
 
-    results: dict[str, list[ZtfAlert | LsstAlert]] = {}
+    results: dict[str, list[Alert]] = {}
     for batch_results in _run_batches(fetch, len(batches), n_threads):
         results.update(batch_results)
     return results
@@ -602,13 +635,14 @@ def skymap_search_alerts(
     is_near_brightstar: bool | None = None,
     is_stationary: bool | None = None,
     limit: int | None = None,
-) -> list[ZtfAlert | LsstAlert]:
+) -> list[Alert]:
     """Query the alerts inside a localization region, e.g. a GW skymap.
 
     Parameters
     ----------
     survey : Survey
-        The survey to query ("ZTF" or "LSST").
+        The survey to query: "ZTF", "LSST", "ROMAN", or "DECAM" for
+        accounts with DECam access.
     start_jd : float
         Start Julian Date.
     end_jd : float
@@ -623,7 +657,7 @@ def skymap_search_alerts(
     credible_level : float | None
         Credible level of the *skymap* region (server default 0.9).
     min_magpsf, max_magpsf : float | None
-        PSF magnitude range.
+        PSF magnitude range (aperture magnitude for DECam).
     min_drb, max_drb : float | None
         DRB (reliability) score range.
     is_rock, is_star, is_near_brightstar, is_stationary : bool | None
@@ -633,7 +667,7 @@ def skymap_search_alerts(
 
     Returns
     -------
-    list[ZtfAlert | LsstAlert]
+    list[Alert]
         Alerts in the region. For a 3D skymap, ``host_searched_prob_vol`` is
         the best searched probability volume among their host candidates.
     """
@@ -673,7 +707,7 @@ def skymap_search_alerts(
         json=body,
         timeout=300.0,
     )
-    alert_model = ZtfAlert if survey == "ZTF" else LsstAlert
+    alert_model = _alert_model(survey)
     return [
         alert_model.model_validate(alert) for alert in response.get("data", [])
     ]
@@ -695,7 +729,8 @@ def cone_search_objects(
     Parameters
     ----------
     survey : Survey
-        The survey to query ("ZTF" or "LSST").
+        The survey to query: "ZTF", "LSST", "ROMAN", or "DECAM" for
+        accounts with DECam access.
     coordinates: SkyCoord | list[tuple[str, float, float]] | list[dict[str, Any]]
         Coordinates for the cone search.
     radius_arcsec : float
@@ -818,7 +853,8 @@ def get_cutouts(survey: Survey, candid: int) -> AlertCutouts:
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF" or "LSST").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     candid : int
         Candidate ID of the alert.
 
@@ -858,7 +894,8 @@ def get_cutouts_bulk(
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF" or "LSST").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     candids : list[int]
         Candidate IDs of the alerts.
     n_threads : int
@@ -891,12 +928,14 @@ def get_cutouts_bulk(
                 data = future.result().get("data", {})
                 for cutouts in data.get("cutouts", []):
                     results[cutouts["candid"]] = _decode_cutouts(cutouts)
+            except APIPermissionError:
+                raise
             except Exception as e:
                 logger.error(f"Error fetching cutouts batch: {e}")
     return results
 
 
-def get_object(survey: Survey, object_id: str) -> ZtfAlert | LsstAlert:
+def get_object(survey: Survey, object_id: str) -> Alert:
     """Get full object details including history and cutouts.
     This returns the complete object with:
     - Candidate information
@@ -907,13 +946,14 @@ def get_object(survey: Survey, object_id: str) -> ZtfAlert | LsstAlert:
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF" or "LSST").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     object_id : str
         Object ID.
 
     Returns
     -------
-    ZtfAlert | LsstAlert
+    Alert
         Full object with all available data.
     """
     response = _request("GET", f"/surveys/{survey}/objects/{object_id}")
@@ -923,15 +963,7 @@ def get_object(survey: Survey, object_id: str) -> ZtfAlert | LsstAlert:
         if data.get(key) and isinstance(data[key], str):
             data[key] = base64.b64decode(data[key])
 
-    if survey == "ZTF":
-        return ZtfAlert.model_validate(data)
-    elif survey == "LSST":
-        return LsstAlert.model_validate(data)
-    else:
-        valid_surveys = ", ".join(get_args(Survey))
-        raise ValueError(
-            f"Survey {survey} is not supported, must be one of: {valid_surveys}"
-        )
+    return _alert_model(survey).model_validate(data)
 
 
 def get_photometry(survey: Survey, object_id: str) -> ObjPhotometry:
@@ -940,7 +972,8 @@ def get_photometry(survey: Survey, object_id: str) -> ObjPhotometry:
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF" or "LSST").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     object_id : str
         Object ID.
 
@@ -968,7 +1001,8 @@ def get_cross_matches(survey: Survey, object_id: str) -> CrossMatches:
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF" or "LSST").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     object_id : str
         Object ID.
 
@@ -996,7 +1030,8 @@ def get_cross_matches_bulk(
     Parameters
     ----------
     survey : Survey
-        Survey ("ZTF" or "LSST").
+        Survey: "ZTF", "LSST", "ROMAN", or "DECAM" for accounts with DECam
+        access.
     object_ids : list[str]
         List of object IDs.
 
@@ -1027,6 +1062,8 @@ def get_cross_matches_bulk(
                 data = response.get("data", {})
                 for obj_id, cm in data.items():
                     results[obj_id] = CrossMatches.model_validate(cm)
+            except APIPermissionError:
+                raise
             except Exception as e:
                 logger.error(f"Error fetching cross-matches batch: {e}")
     return results

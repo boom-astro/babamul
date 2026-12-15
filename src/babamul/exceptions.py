@@ -49,3 +49,9 @@ class APINotFoundError(APIError):
     """Raised when a requested resource is not found."""
 
     pass
+
+
+class APIPermissionError(APIError):
+    """Raised when the account lacks access to the requested data, e.g. DECam."""
+
+    pass
