@@ -1,4 +1,4 @@
-"""Pydantic raw models for ZTF and LSST alerts, generated from avro schemas."""
+"""Pydantic raw models for ZTF, LSST and Roman alerts."""
 
 from datetime import timezone
 from enum import Enum
@@ -16,9 +16,18 @@ class Band(str, Enum):
     z = "z"
     y = "y"
     u = "u"
+    F062 = "F062"
+    F087 = "F087"
+    F106 = "F106"
+    F129 = "F129"
+    F146 = "F146"
+    F158 = "F158"
+    F184 = "F184"
+    F213 = "F213"
 
 
 LSST_ZP = 8.9
+ROMAN_ZP = 8.9
 ZTF_ZP = 23.9
 
 
@@ -516,6 +525,14 @@ class PerBandProperties(BaseModel):
     z: BandProperties | None
     y: BandProperties | None
     u: BandProperties | None
+    f062: BandProperties | None = None
+    f087: BandProperties | None = None
+    f106: BandProperties | None = None
+    f129: BandProperties | None = None
+    f146: BandProperties | None = None
+    f158: BandProperties | None = None
+    f184: BandProperties | None = None
+    f213: BandProperties | None = None
 
 
 class ZtfAlertProperties(BaseModel):
@@ -989,6 +1006,299 @@ class EnrichedLsstAlert(BaseModel):
         if isinstance(v, list):
             return [
                 Photometry.from_forced_photometry(item, LSST_ZP)
+                if isinstance(item, dict)
+                else item
+                for item in v
+            ]
+        return v
+
+
+class SurveyMatches(BaseModel):
+    ztf: ZtfMatch | None = None
+    lsst: LsstMatch | None = None
+
+
+class RomanCandidate(BaseModel):
+    """Roman alert candidate data from the RAPID alert stream."""
+
+    diaSourceId: int = Field(
+        description="Unique identifier for this source detection."
+    )
+    expId: int = Field(description="RAPID exposure identifier.")
+    detector: int = Field(description="Detector (SCA) number.")
+    diaObjectId: int | None = Field(
+        None, description="Associated diaObject identifier."
+    )
+    midpointMjd: float = Field(
+        description="Effective mid-observation time (UTC scale) [MJD]."
+    )
+    timeProcessedMjd: float | None = Field(
+        None, description="Time the alert was processed (UTC scale) [MJD]."
+    )
+    exposureTime: float | None = Field(None, description="Exposure time [s].")
+    ra: float = Field(description="Right ascension; ICRS [deg].")
+    dec: float = Field(description="Declination; ICRS [deg].")
+    x: float = Field(description="x-pixel position on detector [pixels].")
+    y: float = Field(description="y-pixel position on detector [pixels].")
+    xErr: float | None = Field(None, description="Uncertainty in x [pixels].")
+    yErr: float | None = Field(None, description="Uncertainty in y [pixels].")
+    raErr: float | None = Field(None, description="Uncertainty in ra [deg].")
+    decErr: float | None = Field(None, description="Uncertainty in dec [deg].")
+    band: Band | None = Field(
+        None, description="Filter band this source was observed with."
+    )
+    psfFlux: float | None = Field(
+        None,
+        description="PSF flux on the difference image, negative for a negative detection [nJy].",
+    )
+    psfFluxErr: float | None = Field(
+        None, description="Uncertainty in psfFlux [nJy]."
+    )
+    snr: float | None = Field(
+        None, description="Signal-to-noise ratio (psfFlux / psfFluxErr)."
+    )
+    isNegative: bool = Field(
+        description="Source was detected as significantly negative."
+    )
+    apFlux: float | None = Field(
+        None, description="Aperture flux on difference image [nJy]."
+    )
+    apFluxErr: float | None = Field(
+        None, description="Uncertainty in apFlux [nJy]."
+    )
+    zeroPoint: float | None = Field(
+        None,
+        description="AB zero point of the image the fluxes were measured on [mag].",
+    )
+    pixelAreaFactor: float | None = Field(
+        None, description="Pixel area map value at the source position."
+    )
+    scienceFlux: float | None = Field(
+        None, description="Forced PSF flux on science image [nJy]."
+    )
+    scienceFluxErr: float | None = Field(
+        None, description="Uncertainty in scienceFlux [nJy]."
+    )
+    refFlux: float | None = Field(
+        None, description="Forced PSF flux on reference image [nJy]."
+    )
+    refFluxErr: float | None = Field(
+        None, description="Uncertainty in refFlux [nJy]."
+    )
+    diffimglimmag: float | None = Field(
+        None,
+        description="Expected 5-sigma limiting magnitude of the difference image [mag].",
+    )
+    psfQfit: float | None = Field(None, description="PSF-fit quality metric.")
+    psfCfit: float | None = Field(
+        None, description="PSF-fit contamination metric."
+    )
+    psfRChi2: float | None = Field(
+        None, description="Reduced chi^2 of the PSF fit."
+    )
+    psfNdata: int | None = Field(
+        None, description="Number of pixels used in the PSF fit."
+    )
+    sharpness: float | None = Field(
+        None, description="Source sharpness statistic."
+    )
+    roundness1: float | None = Field(
+        None, description="Source roundness (first moment ratio)."
+    )
+    roundness2: float | None = Field(
+        None, description="Source roundness (second moment ratio)."
+    )
+    elongation: float | None = Field(
+        None, description="Ratio of the windowed long to short width."
+    )
+    peak: float | None = Field(
+        None, description="Peak pixel value in the difference image footprint."
+    )
+    extendedness: float | None = Field(
+        None, description="Measure of extendedness."
+    )
+    reliability: float | None = Field(
+        None, description="Reliability score from the real-bogus classifier."
+    )
+    reliabilityThreshold: float | None = Field(
+        None,
+        description="Score at or above which the classifier calls a detection real.",
+    )
+    reliabilityVersion: str | None = Field(
+        None, description="Version of the reliability classifier."
+    )
+    ixx: float | None = Field(None, description="Second moment along x.")
+    iyy: float | None = Field(None, description="Second moment along y.")
+    ixy: float | None = Field(None, description="Cross second moment.")
+    ixxErr: float | None = Field(None, description="Uncertainty in ixx.")
+    iyyErr: float | None = Field(None, description="Uncertainty in iyy.")
+    ixyErr: float | None = Field(None, description="Uncertainty in ixy.")
+    psfFitFlags: int | None = Field(
+        None, description="Bitmask of PSF-fit failure flags."
+    )
+    pixelFlags_saturated: bool | None = Field(
+        None, description="Saturated pixel in the source footprint."
+    )
+    pixelFlags_bad: bool | None = Field(
+        None, description="Bad pixel in the source footprint."
+    )
+    pixelFlags_edge: bool | None = Field(
+        None,
+        description="Source footprint touches the edge of the usable region.",
+    )
+    pixelFlags_cr: bool | None = Field(
+        None, description="Cosmic ray in the source footprint."
+    )
+    centroid_flag: bool | None = Field(
+        None, description="Centroid measurement failed."
+    )
+    apFlux_flag: bool | None = Field(
+        None, description="Aperture flux measurement failed."
+    )
+    psfFlux_flag: bool | None = Field(
+        None, description="PSF flux measurement failed."
+    )
+    scienceFlux_flag: bool | None = Field(
+        None, description="Science flux measurement failed."
+    )
+    refFlux_flag: bool | None = Field(
+        None, description="Reference flux measurement failed."
+    )
+    isSSCandidate: bool | None = Field(
+        None, description="Source is a candidate solar-system object."
+    )
+    firstRefMjd: float | None = Field(
+        None,
+        description="MJD of the earliest exposure of the reference image at this position.",
+    )
+    lastRefMjd: float | None = Field(
+        None,
+        description="MJD of the latest exposure of the reference image at this position.",
+    )
+    refMayContainObject: bool | None = Field(
+        None,
+        description="Object first detected at or before lastRefMjd, so the reference may hold its light.",
+    )
+    field: int = Field(description="RAPID field identifier.")
+    hp6: int = Field(description="HEALPix index at order 6.")
+    hp9: int = Field(description="HEALPix index at order 9.")
+    pid: int | None = Field(
+        None, description="RAPID processing identifier of the science image."
+    )
+    diffImageId: int | None = Field(
+        None,
+        description="RAPID processing identifier of the difference image.",
+    )
+    observationId: str | None = Field(
+        None, description="Roman SOC observation identifier."
+    )
+    programCategory: str | None = Field(
+        None, description="Roman program category."
+    )
+    program: int | None = Field(
+        None, description="Roman observing program number."
+    )
+    plan: int | None = Field(None, description="Observing plan number.")
+    pass_: int | None = Field(
+        None,
+        validation_alias="pass",
+        serialization_alias="pass",
+        description="Pass number within the plan.",
+    )
+    segment: int | None = Field(
+        None, description="Segment number within the pass."
+    )
+    observation: int | None = Field(
+        None, description="Observation number within the segment."
+    )
+    visit: int | None = Field(
+        None, description="Visit number within the observation."
+    )
+    exposure: int | None = Field(
+        None, description="Exposure number within the visit."
+    )
+    survey: str | None = Field(
+        None, description="Name of the RAPID survey that produced this source."
+    )
+    objectId: str = Field(
+        ...,
+        validation_alias=AliasChoices("objectId", "object_id"),
+        description="Object ID, ROMAN- followed by the diaObjectId.",
+    )
+    jd: float = Field(description="Observation Julian date [days].")
+    magpsf: float = Field(
+        description="Magnitude from PSF-fit photometry [mag]."
+    )
+    sigmapsf: float = Field(description="1-sigma uncertainty in magpsf [mag].")
+    snr_psf: float = Field(
+        description="Signal-to-noise ratio from PSF-fit photometry."
+    )
+    chipsf: float | None = Field(
+        None, description="Reduced chi-square for PSF-fit."
+    )
+    diffmaglim: float = Field(
+        description="5-sigma mag limit in difference image [mag]."
+    )
+    isdiffpos: bool = Field(
+        description="True if candidate is from positive (sci minus ref) subtraction."
+    )
+    jdstarthist: float | None = Field(
+        None,
+        description="Earliest Julian date of epoch in the detection history [days].",
+    )
+    ndethist: int | None = Field(
+        None, description="Number of detections of the object."
+    )
+
+
+class RomanAlertProperties(BaseModel):
+    rock: bool
+    stationary: bool
+    photstats: PerBandProperties
+
+
+class EnrichedRomanAlert(BaseModel):
+    candid: int = Field(..., validation_alias=AliasChoices("candid", "_id"))
+    objectId: str = Field(
+        ..., validation_alias=AliasChoices("objectId", "object_id")
+    )
+    candidate: RomanCandidate
+    prv_candidates: list[Photometry] | None = None
+    fp_hists: list[Photometry] | None = None
+    properties: RomanAlertProperties | None = None
+    cutoutScience: bytes | None = Field(
+        None, validation_alias=AliasChoices("cutoutScience", "cutout_science")
+    )
+    cutoutTemplate: bytes | None = Field(
+        None,
+        validation_alias=AliasChoices("cutoutTemplate", "cutout_template"),
+    )
+    cutoutDifference: bytes | None = Field(
+        None,
+        validation_alias=AliasChoices("cutoutDifference", "cutout_difference"),
+    )
+    survey_matches: SurveyMatches | None = None
+
+    @field_validator("prv_candidates", mode="before")
+    @classmethod
+    def transform_photometry(cls, v: Any) -> Any:
+        """Transform AlertPhotometry dicts to Photometry instances."""
+        if isinstance(v, list):
+            return [
+                Photometry.from_alert_photometry(item, ROMAN_ZP)
+                if isinstance(item, dict)
+                else item
+                for item in v
+            ]
+        return v
+
+    @field_validator("fp_hists", mode="before")
+    @classmethod
+    def transform_forced_photometry(cls, v: Any) -> Any:
+        """Transform ForcedPhotometry dicts to Photometry instances."""
+        if isinstance(v, list):
+            return [
+                Photometry.from_forced_photometry(item, ROMAN_ZP)
                 if isinstance(item, dict)
                 else item
                 for item in v

@@ -2,7 +2,8 @@
 
 [![PyPI](https://img.shields.io/pypi/v/babamul)](https://pypi.org/project/babamul/)
 
-Python client for consuming ZTF/LSST astronomical transient alerts from Babamul Kafka streams.
+Python client for consuming ZTF, LSST and Roman astronomical transient alerts
+from Babamul Kafka streams.
 
 ## Installation
 
@@ -197,6 +198,15 @@ Babamul provides several topic categories based on survey and classification:
 | `babamul.ztf.lsst-match.hostless`| Alerts without a host galaxy |
 | `babamul.ztf.lsst-match.unknown` | Unclassified alerts          |
 
+### Roman Topics
+
+| Topic                                 | Description                                  |
+|---------------------------------------|----------------------------------------------|
+| `babamul.roman.no-lsst-match.hosted`  | Roman-only alerts with a host galaxy         |
+| `babamul.roman.no-lsst-match.hostless`| Roman-only alerts without a host galaxy      |
+| `babamul.roman.lsst-match.hosted`     | Alerts with an LSST match and a host galaxy  |
+| `babamul.roman.lsst-match.hostless`   | Alerts with an LSST match, no host galaxy    |
+
 ### Wildcard Subscriptions
 
 You can use wildcards to subscribe to multiple topics:
@@ -211,9 +221,24 @@ with AlertConsumer(topics=["babamul.lsst.*"], ...) as consumer:
 with AlertConsumer(topics=["babamul.ztf.lsst-match.*"], ...) as consumer:
     pass
 
-# All hosted alerts from both surveys
+# All hosted alerts from every survey
 with AlertConsumer(topics=["babamul.*.*.hosted"], ...) as consumer:
     pass
+```
+
+## API
+
+The same surveys can be queried through the API, with `"ZTF"`, `"LSST"` or
+`"ROMAN"`.
+
+```python
+from babamul import api
+
+alerts = api.get_alerts(
+    "ROMAN", start_jd=2461382.5, end_jd=2461383.5, limit=10
+)
+obj = api.get_object("ROMAN", alerts[0].objectId)
+obj.show()  # Cutouts and light curve
 ```
 
 ## Privacy

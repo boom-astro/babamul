@@ -5,11 +5,11 @@ from typing import Any
 from IPython.display import display
 from ipywidgets import widgets
 
-from babamul.models import LsstAlert, ZtfAlert
+from babamul.models import Alert
 
 
 def scan_alerts(
-    alerts: list[ZtfAlert | LsstAlert],
+    alerts: list[Alert],
     include_survey_matches: bool = True,
     include_nondetections: bool = True,
 ) -> None:
@@ -37,7 +37,7 @@ def scan_alerts(
             info_label.value = "No alerts found"
             return
         idx = current_idx[0]
-        alert: ZtfAlert | LsstAlert = alerts[idx]
+        alert: Alert = alerts[idx]
         obs_date = alert.candidate.jd
         info_label.value = (
             f"<b>Alert {idx + 1} of {len(alerts)}</b>"
