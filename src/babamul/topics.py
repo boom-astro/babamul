@@ -17,6 +17,10 @@ ALL_TOPICS = [
     "babamul.lsst.ztf-match.hosted",
     "babamul.lsst.ztf-match.hostless",
     "babamul.lsst.ztf-match.unknown",
+    "babamul.roman.no-lsst-match.hosted",
+    "babamul.roman.no-lsst-match.hostless",
+    "babamul.roman.lsst-match.hosted",
+    "babamul.roman.lsst-match.hostless",
 ]
 
 TopicType = Literal[
@@ -34,4 +38,8 @@ TopicType = Literal[
     "babamul.lsst.ztf-match.hosted",
     "babamul.lsst.ztf-match.hostless",
     "babamul.lsst.ztf-match.unknown",
+    "babamul.roman.no-lsst-match.hosted",
+    "babamul.roman.no-lsst-match.hostless",
+    "babamul.roman.lsst-match.hosted",
+    "babamul.roman.lsst-match.hostless",
 ]

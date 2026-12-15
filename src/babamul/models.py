@@ -1,7 +1,7 @@
 """Pydantic models for Babamul alerts."""
 
 from datetime import timezone
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import matplotlib.pyplot as plt
 from astropy.time import Time
@@ -22,17 +22,26 @@ if TYPE_CHECKING:
 from .cutouts import plot_cutouts
 from .lightcurves import plot_lightcurve
 from .raw_models import (
+    DecamCandidate,
+    EnrichedDecamAlert,
     EnrichedLsstAlert,
+    EnrichedRomanAlert,
     EnrichedZtfAlert,
     LsstCandidate,
     Photometry,
+    RomanCandidate,
     ZtfCandidate,
 )
 
 __all__ = [
+    "Alert",
     "AlertCutouts",
     "CrossMatches",
+    "DecamAlert",
+    "DecamCandidate",
+    "EnrichedDecamAlert",
     "EnrichedLsstAlert",
+    "EnrichedRomanAlert",
     "EnrichedZtfAlert",
     "LsstAlert",
     "LsstCandidate",
@@ -40,6 +49,9 @@ __all__ = [
     "ObjectSearchResult",
     "ObjPhotometry",
     "Photometry",
+    "RomanAlert",
+    "RomanCandidate",
+    "Survey",
     "Track",
     "UserProfile",
     "VillarFit",
@@ -47,6 +59,8 @@ __all__ = [
     "ZtfCandidate",
     "add_cross_matches",
 ]
+
+Survey = Literal["ZTF", "LSST", "ROMAN", "DECAM"]
 
 # --- API response models ---
 
@@ -741,21 +755,36 @@ ZtfCandidate.datetime = property(  # type: ignore[attr-defined]
 )
 
 
-class LsstAlert(EnrichedLsstAlert):
-    """Pydantic model for a Babamul LSST alert."""
+class _AlertMethods:
+    """Methods shared by the LSST, Roman and DECam alerts."""
 
-    topic: str | None = None
-    cross_matches: CrossMatches | None = None
-    host_searched_prob_vol: float | None = None
+    if TYPE_CHECKING:
+        candid: int
+        objectId: str
+        prv_candidates: list[Photometry] | None
+        fp_hists: list[Photometry] | None
+        cutoutScience: bytes | None
+        cutoutTemplate: bytes | None
+        cutoutDifference: bytes | None
+        cross_matches: CrossMatches | None
+        survey_matches: Any
 
-    def get_photometry(self, deduplicated: bool = True) -> list[Photometry]:
-        """Combine and return all photometry data from the alert."""
+        @property
+        def survey(self) -> Survey: ...
+
+    def _fetch_photometry(self) -> None:
         if self.prv_candidates is None and self.fp_hists is None:
             from .api import get_photometry as get_photometry_from_api
 
-            photometry_data = get_photometry_from_api("LSST", self.objectId)
+            photometry_data = get_photometry_from_api(
+                self.survey, self.objectId
+            )
             self.prv_candidates = photometry_data.prv_candidates
             self.fp_hists = photometry_data.fp_hists
+
+    def get_photometry(self, deduplicated: bool = True) -> list[Photometry]:
+        """Combine and return all photometry data from the alert."""
+        self._fetch_photometry()
         photometry: list[Photometry] = []
         # Add prv_candidates photometry
         if self.prv_candidates:
@@ -779,16 +808,6 @@ class LsstAlert(EnrichedLsstAlert):
             photometry = deduped_photometry
 
         return photometry
-
-    # `computed_field` makes it a property and includes it in schema/dumps
-    @computed_field
-    def survey(self) -> str:
-        return "LSST"
-
-    @property
-    def drb(self) -> float | None:
-        """Return the reliability (DRB) score of the candidate, if available."""
-        return self.candidate.reliability
 
     def plot_cutouts(
         self,
@@ -829,7 +848,7 @@ class LsstAlert(EnrichedLsstAlert):
             self.get_cutouts()
         return plot_cutouts(
             self,
-            cast(str, self.survey),
+            self.survey,
             use_rotation,
             axes,
             show,
@@ -877,7 +896,7 @@ class LsstAlert(EnrichedLsstAlert):
             )
         from .api import get_cutouts as get_cutouts_from_api
 
-        cutouts = get_cutouts_from_api("LSST", self.candid)
+        cutouts = get_cutouts_from_api(self.survey, self.candid)
         self.cutoutScience = cutouts.cutoutScience
         self.cutoutTemplate = cutouts.cutoutTemplate
         self.cutoutDifference = cutouts.cutoutDifference
@@ -896,7 +915,9 @@ class LsstAlert(EnrichedLsstAlert):
 
         from .api import get_cross_matches as get_cross_matches_from_api
 
-        self.cross_matches = get_cross_matches_from_api("LSST", self.objectId)
+        self.cross_matches = get_cross_matches_from_api(
+            self.survey, self.objectId
+        )
         return self.cross_matches
 
     def plot_lightcurve(
@@ -919,12 +940,7 @@ class LsstAlert(EnrichedLsstAlert):
         show : bool, default=True
             Whether to call plt.show() after plotting.
         """
-        if self.prv_candidates is None and self.fp_hists is None:
-            from .api import get_photometry as get_photometry_from_api
-
-            photometry_data = get_photometry_from_api("LSST", self.objectId)
-            self.prv_candidates = photometry_data.prv_candidates
-            self.fp_hists = photometry_data.fp_hists
+        self._fetch_photometry()
         plot_lightcurve(
             self,
             include_survey_matches=include_survey_matches,
@@ -972,57 +988,110 @@ class LsstAlert(EnrichedLsstAlert):
             show=False,
         )
 
-        title = f"LSST {self.objectId}"
-        if (
-            include_survey_matches
-            and self.survey_matches
-            and self.survey_matches.ztf
-        ):
-            title += f" ({self.survey_matches.ztf.objectId})"
+        title = (
+            self.objectId
+            if self.objectId.startswith(self.survey)
+            else f"{self.survey} {self.objectId}"
+        )
+        if include_survey_matches and self.survey_matches:
+            ztf = getattr(self.survey_matches, "ztf", None)
+            lsst = getattr(self.survey_matches, "lsst", None)
+            matches = ([ztf.objectId] if ztf else []) + (
+                [f"LSST {lsst.objectId}"] if lsst else []
+            )
+            if matches:
+                title += f" ({', '.join(matches)})"
         plt.suptitle(title, fontsize=16, fontweight="bold")
         plt.tight_layout()
         plt.show()
 
 
-# Add datetime property to LsstCandidate for convenience
+class LsstAlert(_AlertMethods, EnrichedLsstAlert):
+    """Pydantic model for a Babamul LSST alert."""
+
+    topic: str | None = None
+    cross_matches: CrossMatches | None = None
+    host_searched_prob_vol: float | None = None
+
+    # `computed_field` makes it a property and includes it in schema/dumps
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def survey(self) -> Survey:
+        return "LSST"
+
+    @property
+    def drb(self) -> float | None:
+        """Return the reliability (DRB) score of the candidate, if available."""
+        return self.candidate.reliability
+
+
+class RomanAlert(_AlertMethods, EnrichedRomanAlert):
+    """Pydantic model for a Babamul Roman alert."""
+
+    topic: str | None = None
+    cross_matches: CrossMatches | None = None
+    host_searched_prob_vol: float | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def survey(self) -> Survey:
+        return "ROMAN"
+
+    @property
+    def drb(self) -> float | None:
+        """Return the reliability score of the candidate, if available."""
+        return self.candidate.reliability
+
+
+class DecamAlert(_AlertMethods, EnrichedDecamAlert):
+    """Pydantic model for a Babamul DECam alert, for accounts with DECam access."""
+
+    topic: str | None = None
+    cross_matches: CrossMatches | None = None
+    host_searched_prob_vol: float | None = None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def survey(self) -> Survey:
+        return "DECAM"
+
+    @property
+    def drb(self) -> float | None:
+        """Return the reliability score of the candidate, if available."""
+        return self.candidate.reliability
+
+
+Alert = ZtfAlert | LsstAlert | RomanAlert | DecamAlert
+
+
+# Add datetime property to the candidates for convenience
 # Note: Mypy doesn't support dynamic property assignment, so we ignore this
-LsstCandidate.datetime = property(  # type: ignore[attr-defined]
-    lambda self: Time(self.jd, format="jd").to_datetime(timezone=timezone.utc)
-)
+for _candidate in (LsstCandidate, RomanCandidate, DecamCandidate):
+    _candidate.datetime = property(  # type: ignore[union-attr]
+        lambda self: Time(self.jd, format="jd").to_datetime(
+            timezone=timezone.utc
+        )
+    )
 
 
-def add_cross_matches(
-    alerts: list[ZtfAlert | LsstAlert], n_threads: int = 1
-) -> None:
+def add_cross_matches(alerts: list[Alert], n_threads: int = 1) -> None:
     """Helper function to add cross-matches to a list of alerts."""
     from .api import get_cross_matches_bulk
 
     # group and fetch cross-matches in bulk for efficiency, per survey
-    ztf_object_ids = [
-        a.objectId
-        for a in alerts
-        if isinstance(a, ZtfAlert) and a.cross_matches is None
-    ]
-    ztf_cross_matches = get_cross_matches_bulk(
-        "ZTF", ztf_object_ids, n_threads=n_threads
-    )
-
-    lsst_object_ids = [
-        a.objectId
-        for a in alerts
-        if isinstance(a, LsstAlert) and a.cross_matches is None
-    ]
-    lsst_cross_matches = get_cross_matches_bulk(
-        "LSST", lsst_object_ids, n_threads=n_threads
-    )
+    object_ids: dict[Survey, list[str]] = {}
+    for alert in alerts:
+        if alert.cross_matches is None:
+            survey = cast(Survey, alert.survey)
+            object_ids.setdefault(survey, []).append(alert.objectId)
+    cross_matches = {
+        survey: get_cross_matches_bulk(survey, ids, n_threads=n_threads)
+        for survey, ids in object_ids.items()
+    }
 
     # assign cross-matches back to alerts
     for alert in alerts:
-        if isinstance(alert, ZtfAlert):
-            alert.cross_matches = ztf_cross_matches.get(
-                alert.objectId, CrossMatches()
-            )
-        elif isinstance(alert, LsstAlert):
-            alert.cross_matches = lsst_cross_matches.get(
-                alert.objectId, CrossMatches()
-            )
+        if alert.cross_matches is None:
+            alert.cross_matches = cross_matches[
+                cast(Survey, alert.survey)
+            ].get(alert.objectId, CrossMatches())

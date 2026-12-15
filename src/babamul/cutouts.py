@@ -33,14 +33,14 @@ def plot_cutouts(
     title: str | None = None,
 ) -> "list[Axes]":
     """
-    Plot all three cutout images (Science, Template, Difference) for a ZTF alert.
+    Plot all three cutout images (Science, Template, Difference) for an alert.
 
     Parameters
     ----------
     alert : dict | Any
         The alert dictionary or model instance containing cutout data.
     survey : str
-        The survey name, e.g., "ZTF" or "LSST".
+        The survey name, e.g., "ZTF", "LSST" or "ROMAN".
     use_rotation : bool, default=False
         Whether to apply rotation based on FITS header (if available).
     axes : list of matplotlib.axes.Axes, optional
@@ -92,22 +92,17 @@ def plot_cutouts(
             continue
 
         # handle both compressed and uncompressed data
-        rotpa = None
         try:
-            with (
-                gzip.open(io.BytesIO(cutout_data), "rb") as f,
-                fits.open(
-                    io.BytesIO(f.read()), ignore_missing_simple=True
-                ) as hdu,
-            ):
-                rotpa = hdu[0].header.get("ROTPA", None)
-                data = hdu[0].data
+            with gzip.open(io.BytesIO(cutout_data), "rb") as f:
+                fits_data = f.read()
         except OSError:
-            with fits.open(
-                io.BytesIO(cutout_data), ignore_missing_simple=True
-            ) as hdu:
-                rotpa = hdu[0].header.get("ROTPA", None)
-                data = hdu[0].data
+            fits_data = cutout_data
+        with fits.open(
+            io.BytesIO(fits_data), ignore_missing_simple=True
+        ) as hdul:
+            image_hdu = next(h for h in hdul if h.data is not None)
+            rotpa = image_hdu.header.get("ROTPA", None)
+            data = image_hdu.data
 
         # Clean the data
         img = np.array(data)

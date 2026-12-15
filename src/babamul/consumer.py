@@ -14,7 +14,7 @@ from .exceptions import (
     BabamulConnectionError,
     DeserializationError,
 )
-from .models import LsstAlert, ZtfAlert
+from .models import Alert, LsstAlert, RomanAlert, ZtfAlert
 from .topics import TopicType
 
 logger = logging.getLogger(__name__)
@@ -159,11 +159,11 @@ class AlertConsumer:
             self._consumer = self._create_consumer()
         return self._consumer
 
-    def __iter__(self) -> Iterator[ZtfAlert | LsstAlert | dict[str, Any]]:
+    def __iter__(self) -> Iterator[Alert | dict[str, Any]]:
         """Iterate over alerts from the subscribed topics.
 
         Yields:
-            BabamulZtfAlert | BabamulLsstAlert | dict objects as they are received from Kafka (dict if as_raw=True).
+            ZtfAlert | LsstAlert | RomanAlert | dict objects as they are received from Kafka (dict if as_raw=True).
         Raises:
             BabamulConnectionError: If connection to Kafka is lost.
             DeserializationError: If alert deserialization fails.
@@ -221,14 +221,13 @@ class AlertConsumer:
                         yield alert_dict
                         continue
 
-                    # if the topic starts with babamul.ztf, use BabamulZtfAlert
                     topic = msg.topic()
                     if topic and topic.startswith("babamul.ztf"):
-                        alert: ZtfAlert | LsstAlert = ZtfAlert.model_validate(
-                            alert_dict
-                        )
+                        alert: Alert = ZtfAlert.model_validate(alert_dict)
                     elif topic and topic.startswith("babamul.lsst"):
                         alert = LsstAlert.model_validate(alert_dict)
+                    elif topic and topic.startswith("babamul.roman"):
+                        alert = RomanAlert.model_validate(alert_dict)
                     else:
                         logger.error(f"Unknown topic format: {topic}")
                         continue
