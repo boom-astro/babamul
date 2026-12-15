@@ -26,9 +26,9 @@ class Band(str, Enum):
     F213 = "F213"
 
 
-LSST_ZP = 8.9
 ROMAN_ZP = 8.9
 DECAM_ZP = 8.9
+LSST_ZP = 8.9
 ZTF_ZP = 23.9
 
 
