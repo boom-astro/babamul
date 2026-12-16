@@ -12,11 +12,20 @@ __version__ = version("babamul")
 from . import api, topics
 from ._version_check import check_version
 from .api import (
+    cone_search_alerts,
+    cone_search_objects,
     get_alerts,
+    get_cross_matches,
+    get_cross_matches_bulk,
     get_cutouts,
+    get_cutouts_bulk,
     get_object,
+    get_photometry,
     get_profile,
+    get_track,
+    get_villar_fit,
     search_objects,
+    skymap_search_alerts,
 )
 from .consumer import AlertConsumer
 from .exceptions import (
@@ -48,11 +57,20 @@ check_version(__version__)
 __all__ = [
     "api",
     "topics",
+    "cone_search_alerts",
+    "cone_search_objects",
     "get_alerts",
+    "get_cross_matches",
+    "get_cross_matches_bulk",
     "get_cutouts",
+    "get_cutouts_bulk",
     "get_object",
+    "get_photometry",
     "get_profile",
+    "get_track",
+    "get_villar_fit",
     "search_objects",
+    "skymap_search_alerts",
     "AlertConsumer",
     "APIAuthenticationError",
     "APIError",
